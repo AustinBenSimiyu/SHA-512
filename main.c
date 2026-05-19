@@ -1,16 +1,27 @@
+/* SHA-512 Cryptographic Hash Function Implementation */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
 
+/* Bit rotation macro: rotates x right by n bits */
 #define ROTR(x, n) ((x >> n) | (x << (64 - n)))
+
+/* Choice function: selects bits from y or z based on x */
 #define Ch(x, y, z) ((x & y) ^ ((~x) & z))
+
+/* Majority function: returns majority bit of x, y, z */
 #define Maj(x, y, z) ((x & y) ^ (x & z) ^ (y & z))
+
+/* Uppercase Sigma functions used in main compression loop */
 #define Sigma0(x) (ROTR(x, 28) ^ ROTR(x, 34) ^ ROTR(x, 39))
 #define Sigma1(x) (ROTR(x, 14) ^ ROTR(x, 18) ^ ROTR(x, 41))
+
+/* Lowercase sigma functions used for message schedule expansion */
 #define sigma0(x) (ROTR(x, 1) ^ ROTR(x, 8) ^ (x >> 7))
 #define sigma1(x) (ROTR(x, 19) ^ ROTR(x, 61) ^ (x >> 6))
 
+/* SHA-512 constants table: 80 round constants derived from first 80 primes */
 uint64_t k[] = 
 {
     0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
@@ -36,6 +47,7 @@ uint64_t k[] =
 };
 
 
+/* Initial hash values for SHA-512: first 64 bits of fractional parts of square roots of first 8 primes */
 uint64_t H[] = 
 {
     0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
@@ -43,12 +55,23 @@ uint64_t H[] =
 };
 
 
+/* Message schedule array holds 80 words for the compression function */
 uint64_t W[80];
+
+/* 
+ * sha512_compress - Core SHA-512 compression function
+ * Processes one 1024-bit (128-byte) block through 80 rounds
+ * 
+ * Parameters:
+ *   state - Array of 8 uint64_t values (working hash)
+ *   block - 128-byte input block to process
+ */
 void sha512_compress(uint64_t *state, const uint8_t *block) 
 {
     int t;
     uint64_t temp1, temp2, maj, ch;
 
+    /* Prepare message schedule: convert first 16 blocks from big-endian bytes to 64-bit words */
     for (t = 0; t < 16; t++) 
 	{
         W[t] = ((uint64_t)block[t * 8] << 56) | ((uint64_t)block[t * 8 + 1] << 48) |
@@ -57,11 +80,13 @@ void sha512_compress(uint64_t *state, const uint8_t *block)
                ((uint64_t)block[t * 8 + 6] << 8) | ((uint64_t)block[t * 8 + 7]);
     }
 
+    /* Expand message schedule: derive words 16-79 from previous words */
     for (t = 16; t < 80; t++)
 	{
         W[t] = sigma1(W[t - 2]) + W[t - 7] + sigma0(W[t - 15]) + W[t - 16];
     }
 
+    /* Load working variables with current hash state */
     uint64_t a = state[0];
     uint64_t b = state[1];
     uint64_t c = state[2];
@@ -71,10 +96,15 @@ void sha512_compress(uint64_t *state, const uint8_t *block)
     uint64_t g = state[6];
     uint64_t h = state[7];
 
+    /* Main compression loop: perform 80 rounds of the SHA-512 algorithm */
     for (t = 0; t < 80; t++) 
 	{
+        /* Compute T1 = h + Sigma1(e) + Ch(e,f,g) + K[t] + W[t] */
         temp1 = h + Sigma1(e) + Ch(e, f, g) + k[t] + W[t];
+        /* Compute T2 = Sigma0(a) + Maj(a,b,c) */
         temp2 = Sigma0(a) + Maj(a, b, c);
+        
+        /* Rotate working variables and update with temporary values */
         h = g;
         g = f;
         f = e;
@@ -85,6 +115,7 @@ void sha512_compress(uint64_t *state, const uint8_t *block)
         a = temp1 + temp2;
     }
 
+    /* Add compressed chunk to running hash (addition modulo 2^64) */
     state[0] += a;
     state[1] += b;
     state[2] += c;
@@ -95,13 +126,22 @@ void sha512_compress(uint64_t *state, const uint8_t *block)
     state[7] += h;
 }
 
-void sha512(const char *message, int round) 
+/*
+ * sha512 - Computes SHA-512 hash of input message
+ * Implements proper padding and handles multiple 128-byte blocks
+ *
+ * Parameters:
+ *   message - Null-terminated input string to hash
+ *   num_hash_values - Number of hash output values to display (0-8)
+ */
+void sha512(const char *message, int num_hash_values) 
 {
     uint8_t block[128];
-    uint64_t bitlen = strlen(message) * 8;
+    uint64_t bitlen = strlen(message) * 8;  /* Convert message length to bits */
     uint64_t state[8];
     int i, len, offset;
 
+    /* Initialize state with initial hash values */
     for (i = 0; i < 8; i++) 
 	{
         state[i] = H[i];
@@ -110,21 +150,46 @@ void sha512(const char *message, int round)
     len = strlen(message);
     offset = 0;
 
+    /* Process full 128-byte blocks while available */
     while (offset < len) 
 	{
         int block_size = (len - offset < 128) ? len - offset : 128; 
-        memset(block, 0, 128);
-        memcpy(block, message + offset, block_size);
+        memset(block, 0, 128);  /* Clear block */
+        memcpy(block, message + offset, block_size);  /* Copy message data */
 
-        if (block_size < 128) 
+        /*
+         * Handle padding for the last block:
+         * - Add 0x80 byte after message
+         * - If room permits (block_size < 112), add 128-bit length at end
+         * - Otherwise, compress this block and create a padding-only block
+         */
+        if (offset + block_size >= len) 
 		{
-            block[block_size] = 0x80;
+            block[block_size] = 0x80;  /* Add mandatory 0x80 bit */
+            
             if (block_size < 112) 
 			{
+                /* Length fits in this block: add in last 16 bytes (128-bit big-endian) */
+                /* High 64 bits of length are 0 for reasonable message sizes */
                 for (i = 0; i < 8; i++)
 				{
-                    block[112 + i] = (bitlen >> ((7 - i) * 8)) & 0xFF;
+                    block[120 + i] = (bitlen >> ((7 - i) * 8)) & 0xFF;  /* Low 64 bits */
                 }
+            } 
+			else 
+			{
+                /* Length doesn't fit: compress this block and create padding block */
+                sha512_compress(state, block);
+                memset(block, 0, 128);
+                
+                /* Add length to the padding block in last 16 bytes */
+                for (i = 0; i < 8; i++)
+				{
+                    block[120 + i] = (bitlen >> ((7 - i) * 8)) & 0xFF;  /* Low 64 bits */
+                }
+                sha512_compress(state, block);
+                offset += block_size;
+                continue;
             }
         }
 
@@ -132,13 +197,15 @@ void sha512(const char *message, int round)
         offset += block_size;
     }
 
-    printf("values for round %d:\n", round);
-    for (i = 0; i < round; i++) 
+    /* Output results */
+    printf("SHA-512 Hash values:\n");
+    for (i = 0; i < num_hash_values && i < 8; i++) 
 	{
         printf("H[%d] = %016lx\n", i, state[i]);
     }
-    printf("Final hash value:\n");
-    for (i = 0; i < round; i++) 
+    
+    printf("\nFinal hash (concatenated):\n");
+    for (i = 0; i < 8; i++) 
 	{
         printf("%016lx", state[i]);
     }
@@ -146,25 +213,34 @@ void sha512(const char *message, int round)
 }
 
 
+/*
+ * main - Entry point
+ * Prompts user for message and displays SHA-512 hash
+ */
 int main() {
     char message[1024];
-    int round;
+    int num_values;
 
+    /* Get message input from user */
     printf("Enter the text: ");
     fgets(message, sizeof(message), stdin);
     
+    /* Remove trailing newline from fgets */
     message[strcspn(message, "\n")] = '\0'; 
 
-    printf("Enter the round number: ");
-    scanf("%d", &round);
+    /* Get number of hash values to display */
+    printf("Enter number of hash values to display (0-8): ");
+    scanf("%d", &num_values);
 
-    if (round < 0 || round >= 80) 
+    /* Validate input range */
+    if (num_values < 0 || num_values > 8) 
 	{
-        printf("Invalid round number. It should be in the range [0, 79].\n");
+        printf("Invalid input. Number must be between 0 and 8.\n");
         return 1; 
     }
 
-    sha512(message, round);
+    /* Compute and display SHA-512 hash */
+    sha512(message, num_values);
 
     return 0;
 }
